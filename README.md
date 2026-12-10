@@ -33,12 +33,17 @@ firmware built with:
 
 ```c
 #define EKD01_SOC_PERCENT_MODE 1
+#define EKD01_EXTENDED_TELEMETRY 1 // optional, requires patched N22 with 0x060A support
 ```
 
 In [JavaConfigurator.jar](JavaConfigurator.jar), load your usual settings,
 select **EKD01**, then enable **Direct 1% SOC (patched N22 only)** under
-**Basic settings > Display settings**. Older presets leave this option off.
-It is restricted to TSDZ2 and defaults to `0` for unmodified displays. The
+**Basic settings > Display settings**. To also stream hardware Cadence (RPM),
+Rider Power (W), Live Load Voltage, Measured Current, Active OSF Mode/Flags,
+PWM Duty, Motor ERPS, Pedal Torque Delta, Optional Motor Temp, and Consumed Wh
+over BLE (`0x44`/`0x45`/`0x46` UART frames -> `0x060A` BLE), enable
+**Extended BLE telemetry (patched N22)**. Older presets leave both options off.
+They are restricted to TSDZ2 and default to `0` for unmodified displays. The
 retired experimental 24-byte SOC extension is no longer available.
 
 Before changing the display, preserve the original vendor package and make two

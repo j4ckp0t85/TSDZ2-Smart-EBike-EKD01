@@ -296,9 +296,19 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #if EKD01_SOC_PERCENT_MODE && !ENABLE_EKD01
 #error EKD01_SOC_PERCENT_MODE requires ENABLE_EKD01
 #endif
+#ifndef EKD01_EXTENDED_TELEMETRY
+#define EKD01_EXTENDED_TELEMETRY 0
+#endif
+#if EKD01_EXTENDED_TELEMETRY && !EKD01_SOC_PERCENT_MODE
+#error EKD01_EXTENDED_TELEMETRY requires EKD01_SOC_PERCENT_MODE
+#endif
 #define UART_TX_BUFFER_LEN 9
 #define TX_CHECK_CODE 8
 #define TX_STX										0x43
+#define TX_EXT_FAST_STX								0x44
+#define TX_EXT_DRIVE_STX							0x45
+#define TX_EXT_ENERGY_STX							0x46
+#define EXT_MOTOR_TEMP_UNAVAILABLE					0xFFU
 #define RX_STX										0x59
 
 // parameters for display data

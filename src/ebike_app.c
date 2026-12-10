@@ -256,6 +256,11 @@ static uint8_t ui8_no_rx_counter = 0;
 // uart send
 volatile uint8_t ui8_working_status = 0;
 volatile uint8_t ui8_display_fault_code = 0;
+#if EKD01_EXTENDED_TELEMETRY
+static uint8_t ui8_ext_tx_buffer[UART_TX_BUFFER_LEN];
+static uint8_t ui8_ext_tx_phase = 0;
+static uint16_t ui16_ext_human_power_filtered_x10 = 0;
+#endif
 
 // array for oem display
 static uint8_t ui8_data_index_array[DATA_INDEX_ARRAY_DIM] = {DISPLAY_DATA_1,DISPLAY_DATA_2,DISPLAY_DATA_3,DISPLAY_DATA_4,DISPLAY_DATA_5,DISPLAY_DATA_6};
@@ -276,6 +281,9 @@ static uint8_t  ui8_riding_mode_parameter_array[8][5] = {
 // communications functions
 static void uart_receive_package(void);
 static void uart_send_package(void);
+#if EKD01_EXTENDED_TELEMETRY
+static void uart_send_extended_package(void);
+#endif
 
 // system functions
 static void get_battery_voltage(void);
@@ -308,6 +316,7 @@ static void calc_oem_wheel_speed(void);
 static void apply_torque_sensor_calibration(void);
 
 // battery soc percentage x10 calculation
+static uint8_t battery_current_measured_x10(void);
 static void calc_watt_hours_used(void);
 static void check_battery_soc(void);
 uint16_t read_battery_soc(void);
@@ -475,6 +484,9 @@ void ebike_app_controller(void)
 
 	switch (ui8_counter++ & 0x03) {
 		case 0:
+#if EKD01_EXTENDED_TELEMETRY
+			uart_send_extended_package();
+#endif
 			uart_receive_package();
 			break;
 		case 1:
@@ -3497,6 +3509,104 @@ static void uart_send_package(void)
 		}
 	}
 }
+
+
+#if EKD01_EXTENDED_TELEMETRY
+static void uart_send_extended_package(void)
+{
+	uint8_t ui8_i;
+	uint8_t ui8_check;
+	uint8_t ui8_step;
+
+	// Publish only after the first real voltage sample and startup SOC decision,
+	// matching uart_send_package() readiness and staggered 50 ms from 0x43 frames.
+	if (!ui8_display_ready_flag || !ui8_battery_soc_initialized) {
+		return;
+	}
+
+	// Filter rider mechanical power with the same alpha (8) as display battery power
+	// so motor and rider power curves share matched smoothing dynamics.
+	ui16_ext_human_power_filtered_x10 = filter(ui16_human_power_x10, ui16_ext_human_power_filtered_x10, 8);
+
+	ui8_step = ui8_ext_tx_phase++ & 0x03U;
+	if ((ui8_step == 0U) || (ui8_step == 2U)) {
+		uint16_t ui16_human_w = (uint16_t)((ui16_ext_human_power_filtered_x10 + 5U) / 10U);
+		uint16_t ui16_v_load_x10 = (uint16_t)(((uint32_t)ui16_battery_voltage_filtered_x10 * (uint32_t)ACTUAL_BATTERY_VOLTAGE_PERCENT + 50UL) / 100UL);
+		uint8_t ui8_flags0 = (uint8_t)(m_configuration_variables.ui8_riding_mode & 0x0FU);
+		if (m_configuration_variables.ui8_street_mode_enabled) { ui8_flags0 |= 0x10U; }
+		if (m_configuration_variables.ui8_startup_boost_enabled) { ui8_flags0 |= 0x20U; }
+		if (m_configuration_variables.ui8_torque_sensor_adv_enabled) { ui8_flags0 |= 0x40U; }
+		if (ui8_brake_state) { ui8_flags0 |= 0x80U; }
+
+		ui8_ext_tx_buffer[0] = TX_EXT_FAST_STX;
+		ui8_ext_tx_buffer[1] = ui8_pedal_cadence_RPM;
+		ui8_ext_tx_buffer[2] = (uint8_t)(ui16_human_w & 0xFFU);
+		ui8_ext_tx_buffer[3] = (uint8_t)(ui16_human_w >> 8);
+		ui8_ext_tx_buffer[4] = (uint8_t)(ui16_v_load_x10 & 0xFFU);
+		ui8_ext_tx_buffer[5] = (uint8_t)(ui16_v_load_x10 >> 8);
+		ui8_ext_tx_buffer[6] = battery_current_measured_x10();
+		ui8_ext_tx_buffer[7] = ui8_flags0;
+	}
+	else if (ui8_step == 1U) {
+		uint8_t ui8_flags1 = 0U;
+		uint8_t ui8_caps = (uint8_t)(ui8_battery_state_of_charge & 0x0FU);
+		if (m_configuration_variables.ui8_startup_assist_enabled) { ui8_flags1 |= 0x01U; }
+		if (m_configuration_variables.ui8_assist_without_pedal_rotation_enabled) { ui8_flags1 |= 0x02U; }
+		if (m_configuration_variables.ui8_assist_with_error_enabled) { ui8_flags1 |= 0x04U; }
+		if (ui8_field_weakening_enabled) { ui8_flags1 |= 0x08U; }
+		if (ui8_walk_assist_flag) { ui8_flags1 |= 0x10U; }
+		if (ui8_cruise_assist_flag) { ui8_flags1 |= 0x20U; }
+		if (ui8_assist_level_5_flag) { ui8_flags1 |= 0x40U; }
+		if (ui8_battery_SOC_saved_flag) { ui8_flags1 |= 0x80U; }
+
+		if (ui8_torque_sensor_calibrated) { ui8_caps |= 0x10U; }
+#if (OPTIONAL_ADC_FUNCTION == TEMPERATURE_CONTROL)
+		ui8_caps |= 0x20U;
+#endif
+		ui8_caps |= (uint8_t)((m_configuration_variables.ui8_soc_percent_calculation & 0x03U) << 6);
+
+		ui8_ext_tx_buffer[0] = TX_EXT_DRIVE_STX;
+		ui8_ext_tx_buffer[1] = ui8_g_duty_cycle;
+		ui8_ext_tx_buffer[2] = (uint8_t)(ui16_motor_speed_erps & 0xFFU);
+		ui8_ext_tx_buffer[3] = (uint8_t)(ui16_motor_speed_erps >> 8);
+		ui8_ext_tx_buffer[4] = (ui16_adc_pedal_torque_delta > 255U) ? 255U : (uint8_t)ui16_adc_pedal_torque_delta;
+#if (OPTIONAL_ADC_FUNCTION == TEMPERATURE_CONTROL)
+		{
+			uint16_t ui16_temp_c = ui16_motor_temperature_filtered_x10 / 10U;
+			ui8_ext_tx_buffer[5] = (ui16_temp_c > 254U) ? 254U : (uint8_t)ui16_temp_c;
+		}
+#else
+		ui8_ext_tx_buffer[5] = EXT_MOTOR_TEMP_UNAVAILABLE;
+#endif
+		ui8_ext_tx_buffer[6] = ui8_flags1;
+		ui8_ext_tx_buffer[7] = ui8_caps;
+	}
+	else {
+		uint16_t ui16_wh_session = (ui32_wh_since_power_on_x10 > 65535UL) ? 65535U : (uint16_t)ui32_wh_since_power_on_x10;
+		uint16_t ui16_wh_total = (ui32_wh_x10 > 65535UL) ? 65535U : (uint16_t)ui32_wh_x10;
+		uint16_t ui16_soc_x10 = (ui16_battery_SOC_percentage_x10 > 1000U) ? 1000U : ui16_battery_SOC_percentage_x10;
+
+		ui8_ext_tx_buffer[0] = TX_EXT_ENERGY_STX;
+		ui8_ext_tx_buffer[1] = (uint8_t)(ui16_wh_session & 0xFFU);
+		ui8_ext_tx_buffer[2] = (uint8_t)(ui16_wh_session >> 8);
+		ui8_ext_tx_buffer[3] = (uint8_t)(ui16_wh_total & 0xFFU);
+		ui8_ext_tx_buffer[4] = (uint8_t)(ui16_wh_total >> 8);
+		ui8_ext_tx_buffer[5] = (uint8_t)(ui16_soc_x10 & 0xFFU);
+		ui8_ext_tx_buffer[6] = (uint8_t)(ui16_soc_x10 >> 8);
+		ui8_ext_tx_buffer[7] = ui8_system_state;
+	}
+
+	ui8_check = 0U;
+	for (ui8_i = 0U; ui8_i < TX_CHECK_CODE; ui8_i++) {
+		ui8_check += ui8_ext_tx_buffer[ui8_i];
+	}
+	ui8_ext_tx_buffer[TX_CHECK_CODE] = ui8_check;
+
+	for (ui8_i = 0U; ui8_i < UART_TX_BUFFER_LEN; ui8_i++) {
+		uart_put_char(ui8_ext_tx_buffer[ui8_i]);
+	}
+}
+#endif
 
 
 static void calc_oem_wheel_speed(void)

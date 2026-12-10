@@ -14,6 +14,14 @@
 #ifdef TEST_EKD01_SOC_PERCENT_MODE
 #undef EKD01_SOC_PERCENT_MODE
 #define EKD01_SOC_PERCENT_MODE TEST_EKD01_SOC_PERCENT_MODE
+#if !EKD01_SOC_PERCENT_MODE
+#undef EKD01_EXTENDED_TELEMETRY
+#define EKD01_EXTENDED_TELEMETRY 0
+#endif
+#endif
+#ifdef TEST_EKD01_EXTENDED_TELEMETRY
+#undef EKD01_EXTENDED_TELEMETRY
+#define EKD01_EXTENDED_TELEMETRY TEST_EKD01_EXTENDED_TELEMETRY
 #endif
 #include "../src/ebike_app.c"
 #include "../src/common.c"
@@ -30,6 +38,7 @@ volatile uint8_t ui8_controller_duty_cycle_ramp_down_inverse_step;
 volatile uint8_t ui8_adc_battery_current_filtered;
 volatile uint8_t ui8_controller_adc_battery_current_target;
 volatile uint8_t ui8_fw_hall_counter_offset;
+volatile uint8_t ui8_field_weakening_enabled;
 volatile uint16_t ui16_hall_counter_total;
 volatile uint8_t ui8_controller_duty_cycle_target;
 volatile uint16_t ui16_adc_torque;
@@ -85,6 +94,12 @@ static void boot(uint8_t saved, uint8_t mode, uint16_t adc)
     ui8_battery_current_filtered_x10 = 0;
     ui8_adc_battery_current_filtered = 0;
     ui8_g_duty_cycle = 0;
+    ui8_brake_state = 0;
+    ui8_field_weakening_enabled = 0;
+#if EKD01_EXTENDED_TELEMETRY
+    ui8_ext_tx_phase = 0;
+    ui16_ext_human_power_filtered_x10 = 0;
+#endif
     ui16_actual_battery_capacity = TARGET_MAX_BATTERY_CAPACITY * ACTUAL_BATTERY_CAPACITY_PERCENT / 100;
     ui32_wh_x10 = 0;
     ui32_wh_offset_x10 = 0;
@@ -514,6 +529,140 @@ static void test_low_region_slow_correction(void)
     assert(ui16_battery_SOC_percentage_x10 == start);
 }
 
+#if EKD01_EXTENDED_TELEMETRY
+static void send_ext_checked(uint8_t expected_stx)
+{
+    unsigned int i;
+    uint8_t checksum = 0;
+    sent_count = 0;
+    uart_send_extended_package();
+    assert(sent_count == UART_TX_BUFFER_LEN);
+    assert(sent[0] == expected_stx);
+    for (i = 0; i < TX_CHECK_CODE; ++i) checksum += sent[i];
+    assert(sent[TX_CHECK_CODE] == checksum);
+}
+
+static void test_extended_telemetry_frames(void)
+{
+    unsigned int i;
+
+    // Must suppress extended frames before display ready + SOC initialized.
+    boot(100, SOC_CALC_AUTO, 0);
+    tick();
+    sent_count = 0;
+    uart_send_extended_package();
+    assert(sent_count == 0);
+
+    // Boot cleanly at 51.3 V (ADC 590 -> 590*87/100 = 513 = 51.3 V)
+    boot(180, SOC_CALC_AUTO, 590);
+    tick();
+
+    // Populate all Tier 1 / Tier 2 / Tier 3 telemetry fields
+    ui8_pedal_cadence_RPM = 84;
+    ui16_human_power_x10 = 1850; // 185.0 W
+    ui8_g_duty_cycle = 192;
+    ui8_adc_battery_current_filtered = 50; // (50+2)*16/10 rounded = 83 -> 8.3 A
+    ui16_motor_speed_erps = 412;
+    ui16_adc_pedal_torque_delta = 140;
+    ui8_brake_state = 1;
+    ui8_field_weakening_enabled = 1;
+    ui8_walk_assist_flag = 1;
+    ui8_cruise_assist_flag = 1;
+    ui8_assist_level_5_flag = 1;
+    ui8_battery_SOC_saved_flag = 0;
+    ui8_system_state = ERROR_TORQUE_SENSOR;
+    m_configuration_variables.ui8_riding_mode = eMTB_ASSIST_MODE;
+    m_configuration_variables.ui8_street_mode_enabled = 1;
+    m_configuration_variables.ui8_startup_boost_enabled = 1;
+    m_configuration_variables.ui8_torque_sensor_adv_enabled = 1;
+    m_configuration_variables.ui8_startup_assist_enabled = 1;
+    m_configuration_variables.ui8_assist_without_pedal_rotation_enabled = 1;
+    m_configuration_variables.ui8_assist_with_error_enabled = 1;
+    ui32_wh_since_power_on_x10 = 1234; // 123.4 Wh
+    ui32_wh_x10 = 4567;                // 456.7 Wh
+    ui16_battery_SOC_percentage_x10 = 724; // 72.4%
+
+    // Let human power filter settle over 40 calls (10 full 4-step cycles)
+    for (i = 0; i < 40; ++i) {
+        static const uint8_t schedule[4] = {
+            TX_EXT_FAST_STX, TX_EXT_DRIVE_STX, TX_EXT_FAST_STX, TX_EXT_ENERGY_STX
+        };
+        send_ext_checked(schedule[i & 3U]);
+    }
+
+    // Step 0: 0x44 Fast Ride & Electrical
+    send_ext_checked(TX_EXT_FAST_STX);
+    assert(sent[1] == 84);
+    assert(((uint16_t)sent[2] | ((uint16_t)sent[3] << 8)) == 185);
+    assert(((uint16_t)sent[4] | ((uint16_t)sent[5] << 8)) == (uint16_t)(((uint32_t)ui16_battery_voltage_filtered_x10 * ACTUAL_BATTERY_VOLTAGE_PERCENT + 50UL) / 100UL));
+    assert(sent[6] == battery_current_measured_x10());
+    assert(sent[6] == 83);
+    assert(sent[7] == (uint8_t)(eMTB_ASSIST_MODE | 0x10U | 0x20U | 0x40U | 0x80U));
+
+    // Step 1: 0x45 Drivetrain, Thermal & Sub-Flags
+    send_ext_checked(TX_EXT_DRIVE_STX);
+    assert(sent[1] == 192);
+    assert(((uint16_t)sent[2] | ((uint16_t)sent[3] << 8)) == 412);
+    assert(sent[4] == 140);
+#if (OPTIONAL_ADC_FUNCTION == TEMPERATURE_CONTROL)
+    assert(sent[5] <= 254);
+    assert((sent[7] & 0x20U) != 0);
+#else
+    assert(sent[5] == EXT_MOTOR_TEMP_UNAVAILABLE);
+    assert((sent[7] & 0x20U) == 0);
+#endif
+    assert(sent[6] == 0x7FU); // bits 0..6 set, soc_saved bit 7 clear
+    assert((sent[7] & 0x0FU) == (ui8_battery_state_of_charge & 0x0FU));
+    assert(((sent[7] >> 6) & 0x03U) == SOC_CALC_AUTO);
+
+    // Step 2: 0x44 again (5 Hz rate)
+    send_ext_checked(TX_EXT_FAST_STX);
+
+    // Step 3: 0x46 Energy, Sub-Percent SOC & System State
+    send_ext_checked(TX_EXT_ENERGY_STX);
+    assert(((uint16_t)sent[1] | ((uint16_t)sent[2] << 8)) == 1234);
+    assert(((uint16_t)sent[3] | ((uint16_t)sent[4] << 8)) == 4567);
+    assert(((uint16_t)sent[5] | ((uint16_t)sent[6] << 8)) == 724);
+    assert(sent[7] == ERROR_TORQUE_SENSOR);
+
+    // Clamp & zero-decay checks
+    ui16_adc_pedal_torque_delta = 500;
+    ui32_wh_since_power_on_x10 = 100000UL;
+    ui32_wh_x10 = 200000UL;
+    ui16_battery_SOC_percentage_x10 = 1500;
+    ui16_human_power_x10 = 0;
+    ui8_pedal_cadence_RPM = 0;
+    ui8_g_duty_cycle = 0;
+    ui8_battery_SOC_saved_flag = 1;
+    send_ext_checked(TX_EXT_FAST_STX);
+    assert(sent[6] == 0); // PWM off -> current = 0
+    send_ext_checked(TX_EXT_DRIVE_STX);
+    assert(sent[4] == 255); // torque delta clamped
+    assert((sent[6] & 0x80U) != 0); // soc_saved set
+    send_ext_checked(TX_EXT_FAST_STX);
+    send_ext_checked(TX_EXT_ENERGY_STX);
+    assert(((uint16_t)sent[1] | ((uint16_t)sent[2] << 8)) == 65535);
+    assert(((uint16_t)sent[3] | ((uint16_t)sent[4] << 8)) == 65535);
+    assert(((uint16_t)sent[5] | ((uint16_t)sent[6] << 8)) == 1000);
+
+    // Human power decays cleanly to exact 0
+    for (i = 0; i < 64; ++i) {
+        static const uint8_t schedule[4] = {
+            TX_EXT_FAST_STX, TX_EXT_DRIVE_STX, TX_EXT_FAST_STX, TX_EXT_ENERGY_STX
+        };
+        send_ext_checked(schedule[i & 3U]);
+    }
+    send_ext_checked(TX_EXT_FAST_STX);
+    assert(((uint16_t)sent[2] | ((uint16_t)sent[3] << 8)) == 0);
+
+    // Standard 0x43 frame remains completely intact!
+    ui8_battery_SOC_saved_flag = 0;
+    ui8_system_state = NO_ERROR;
+    ui16_battery_SOC_percentage_x10 = 724;
+    assert(send_level() == 72);
+}
+#endif
+
 int main(void)
 {
     test_startup();
@@ -526,6 +675,11 @@ int main(void)
     test_current_bias_correction();
     test_near_empty_gradual_decline();
     test_low_region_slow_correction();
+#if EKD01_EXTENDED_TELEMETRY
+    test_extended_telemetry_frames();
+    puts("PASS: all SOC tests + extended telemetry frames (0x44/0x45/0x46)");
+#else
     puts("PASS: startup, saved charge/modes, power-on reset after light use, voltage bounds/interpolation, UART levels/faults, empty SOC overlay, turbo discharge/rest, current bias, gradual near-empty decline, low-region correction");
+#endif
     return 0;
 }

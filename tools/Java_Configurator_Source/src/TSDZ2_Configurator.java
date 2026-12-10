@@ -207,9 +207,12 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
         boolean supported = JCB_DISPLAY_TYPE.getSelectedIndex() == EKD01
                 && JCB_MOTOR_TYPE.getSelectedIndex() != TSDZ8;
         boolean percent = supported && CB_EKD01_SOC_PERCENT_MODE.isSelected();
+        boolean extended = percent && CB_EKD01_EXTENDED_TELEMETRY.isSelected();
         settingsWriter.println(false);
         settingsWriter.println(percent);
+        settingsWriter.println(extended);
         configWriter.println("#define EKD01_SOC_PERCENT_MODE " + (percent ? "1" : "0"));
+        configWriter.println("#define EKD01_EXTENDED_TELEMETRY " + (extended ? "1" : "0"));
     }
 
     private void updateEkd01SocAvailability() {
@@ -219,10 +222,16 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
         if (!supported) {
             CB_EKD01_SOC_PERCENT_MODE.setSelected(false);
         }
+        boolean extSupported = supported && CB_EKD01_SOC_PERCENT_MODE.isSelected();
+        CB_EKD01_EXTENDED_TELEMETRY.setEnabled(extSupported);
+        if (!extSupported) {
+            CB_EKD01_EXTENDED_TELEMETRY.setSelected(false);
+        }
     }
 
     public void loadSettings(File f) throws IOException {
         boolean ekd01SocPercentMode = false;
+        boolean ekd01ExtendedTelemetry = false;
 
         try (BufferedReader in = new BufferedReader(new FileReader(f))) {
             boolMotorTypeTSDZ2_36V = Boolean.parseBoolean(in.readLine());
@@ -469,6 +478,7 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
 
             in.readLine();
             ekd01SocPercentMode = Boolean.parseBoolean(in.readLine());
+            ekd01ExtendedTelemetry = Boolean.parseBoolean(in.readLine());
 
         } catch (NumberFormatException nfe) {
             JOptionPane.showMessageDialog(null, "Corrupt .ini file or invalid data", "TSDZ2 Patameter Configurator", JOptionPane.INFORMATION_MESSAGE);
@@ -560,6 +570,9 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
                 updateEkd01SocAvailability();
                 CB_EKD01_SOC_PERCENT_MODE.setSelected(ekd01SocPercentMode
                     && CB_EKD01_SOC_PERCENT_MODE.isEnabled());
+                updateEkd01SocAvailability();
+                CB_EKD01_EXTENDED_TELEMETRY.setSelected(ekd01ExtendedTelemetry
+                    && CB_EKD01_EXTENDED_TELEMETRY.isEnabled());
 
                 switch (intAssistLevel5) {
                     case BEFORE_ECO:
@@ -2587,6 +2600,7 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
         CB_SET_PARAM_ON_START = new javax.swing.JCheckBox();
         CB_AUTO_DISPLAY_DATA = new javax.swing.JCheckBox();
         CB_EKD01_SOC_PERCENT_MODE = new javax.swing.JCheckBox();
+        CB_EKD01_EXTENDED_TELEMETRY = new javax.swing.JCheckBox();
         JCB_UNITS_TYPE = new javax.swing.JComboBox<>();
         jPanel2 = new javax.swing.JPanel();
         jLabel39 = new javax.swing.JLabel();
@@ -2838,7 +2852,7 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
             }
         });
 
-        jTabbedPane1.setPreferredSize(new java.awt.Dimension(894, 550));
+        jTabbedPane1.setPreferredSize(new java.awt.Dimension(894, 575));
 
         jLabel7.setFont(new java.awt.Font("Tahoma", 1, 12)); // NOI18N
         jLabel7.setText("Motor settings");
@@ -3261,6 +3275,15 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
         CB_EKD01_SOC_PERCENT_MODE.setText("Direct 1% SOC (patched N22 only)");
         CB_EKD01_SOC_PERCENT_MODE.setToolTipText("Requires the matching patched N22 display. Stock N22 will show incorrect battery percentages.");
         CB_EKD01_SOC_PERCENT_MODE.setEnabled(false);
+        CB_EKD01_SOC_PERCENT_MODE.addItemListener(new java.awt.event.ItemListener() {
+            public void itemStateChanged(java.awt.event.ItemEvent evt) {
+                updateEkd01SocAvailability();
+            }
+        });
+
+        CB_EKD01_EXTENDED_TELEMETRY.setText("Extended BLE telemetry (patched N22)");
+        CB_EKD01_EXTENDED_TELEMETRY.setToolTipText("Sends 0x44/0x45/0x46 extended telemetry frames (cadence, rider W, V/A, mode, duty, ERPS, Wh). Requires patched N22.");
+        CB_EKD01_EXTENDED_TELEMETRY.setEnabled(false);
 
         JCB_UNITS_TYPE.setModel(new javax.swing.DefaultComboBoxModel<>(new String[] { "km/h", "mph", "alt. mph" }));
         JCB_UNITS_TYPE.setToolTipText("For alternative mph, set km/h on display");
@@ -3285,6 +3308,7 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
                             .addComponent(jLabel16, javax.swing.GroupLayout.PREFERRED_SIZE, 150, javax.swing.GroupLayout.PREFERRED_SIZE)
                             .addComponent(CB_AUTO_DISPLAY_DATA)
                             .addComponent(CB_EKD01_SOC_PERCENT_MODE)
+                            .addComponent(CB_EKD01_EXTENDED_TELEMETRY)
                             .addComponent(CB_ODO_COMPENSATION)
                             .addComponent(CB_SET_PARAM_ON_START)
                             .addGroup(jPanel5Layout.createSequentialGroup()
@@ -3325,6 +3349,8 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
                 .addComponent(CB_AUTO_DISPLAY_DATA)
                 .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
                 .addComponent(CB_EKD01_SOC_PERCENT_MODE)
+                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                .addComponent(CB_EKD01_EXTENDED_TELEMETRY)
                 .addContainerGap(javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE))
         );
 
@@ -6411,6 +6437,7 @@ public class TSDZ2_Configurator extends javax.swing.JFrame {
     private javax.swing.JButton BTN_COMPILE;
     private javax.swing.JButton BTN_COPY_FILE_INI;
     private javax.swing.JCheckBox CB_ADC_STEP_ESTIM;
+    private javax.swing.JCheckBox CB_EKD01_EXTENDED_TELEMETRY;
     private javax.swing.JCheckBox CB_ASS_WITHOUT_PED;
     private javax.swing.JCheckBox CB_AUTO_DISPLAY_DATA;
     private javax.swing.JCheckBox CB_EKD01_SOC_PERCENT_MODE;
